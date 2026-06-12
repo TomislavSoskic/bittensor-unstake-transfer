@@ -22,7 +22,7 @@ print( bt.__version__ )
 # net_id = int(os.environ.get('NET_ID'))
 
 # WALLET
-wallet_map = {} # dict => str, bt.wallet
+wallet_map = {} # dict => str, bt.Wallet
 wallet_state_map = {}
 threads = []
 
@@ -31,7 +31,7 @@ def initWallet(coldkey_name: str, hotkey_prefix: str, wallet_indexs: list[int]) 
         hotkey_name = f"{hotkey_prefix}{wallet_id}"
 
         print(f"idx: {hotkey_name}")
-        wallet = bt.wallet(name=coldkey_name, hotkey=hotkey_name)
+        wallet = bt.Wallet(name=coldkey_name, hotkey=hotkey_name)
 
         bfind = False
         while not bfind:
@@ -101,36 +101,64 @@ def start_log():
 
 # subtensor.unstake_multiple(wallet, )
 
-def unstake(coldkey_name: str, netuid: int):
+def unstake(coldkey_name: str, netuid: int, amount: float = None):
     subtensor = bt.Subtensor(network="finney")
 
-    min_balance = btbalance.Balance(0.1)
+    min_stake = btbalance.Balance.from_tao(0.1, netuid=netuid)
     print(f"🔑 wallet coldkey name: {coldkey_name} ")
 
-    wallet = bt.wallet(name=coldkey_name)
+    wallet = bt.Wallet(name=coldkey_name)
     wallet.unlock_coldkey()
 
     print(f"🔑 wallet coldkey : {wallet.coldkeypub.ss58_address} ")
 
-    staked_hotkeylist = []
-    staked_uidlist = []
+    stakeinfo_list = subtensor.get_stake_info_for_coldkey(wallet.coldkeypub.ss58_address)
 
-    stakeinfo_list = subtensor.get_stake_for_coldkey(wallet.coldkeypub.ss58_address)
+    # Default behaviour: unstake everything above the min threshold.
+    if amount is None:
+        staked_hotkeylist = []
+        staked_uidlist = []
+
+        for stakeinfo in stakeinfo_list:
+            if stakeinfo.netuid == netuid and stakeinfo.stake > min_stake:
+                staked_hotkeylist.append(stakeinfo.hotkey_ss58)
+                staked_uidlist.append(stakeinfo.netuid)
+
+        print(f"List : {staked_hotkeylist}")
+
+        subtensor.unstake_multiple(wallet, staked_uidlist, staked_hotkeylist, unstake_all=True)
+        return
+
+    # Amount mode: unstake `amount` alpha per hotkey, with slippage protection.
+    unstake_amount = btbalance.Balance.from_tao(amount, netuid=netuid)
     for stakeinfo in stakeinfo_list:
-        if stakeinfo.netuid == netuid and stakeinfo.stake > min_balance: 
-            staked_hotkeylist.append(stakeinfo.hotkey_ss58)
-            staked_uidlist.append(stakeinfo.netuid)
+        if stakeinfo.netuid != netuid or stakeinfo.stake.rao == 0:
+            continue
+        if stakeinfo.stake < unstake_amount:
+            print(f"⚠️  {stakeinfo.hotkey_ss58}: stake {stakeinfo.stake} < {unstake_amount}, skipping")
+            continue
 
-    print(f"List : {staked_hotkeylist}")
+        print(f"📋 {stakeinfo.hotkey_ss58}: unstaking {unstake_amount} ...")
+        response = subtensor.unstake(
+            wallet=wallet,
+            netuid=netuid,
+            hotkey_ss58=stakeinfo.hotkey_ss58,
+            amount=unstake_amount,
+            safe_unstaking=True,      # abort if the rate moves beyond tolerance
+            rate_tolerance=0.005,     # 0.5%
+        )
 
-    subtensor.unstake_multiple(wallet, staked_hotkeylist, staked_uidlist)
+        if response.success:
+            print(f"✅ {stakeinfo.hotkey_ss58}: unstaked")
+        else:
+            print(f"❌ {stakeinfo.hotkey_ss58}: failed - {response.message}")
 
 async def transfer(coldkey_name: str, destination: str):
     subtensor = bt.Subtensor(network="finney")
 
     print(f"🔑 wallet coldkey name: {coldkey_name} ")
 
-    wallet = bt.wallet(name=coldkey_name)
+    wallet = bt.Wallet(name=coldkey_name)
     wallet.unlock_coldkey()
 
     min_balance = subtensor.get_balance(wallet.coldkey.ss58_address)
@@ -158,10 +186,10 @@ async def transfer(coldkey_name: str, destination: str):
 async def unstake_transfer(coldkey_name: str, netuid: int, destination: str):
     subtensor = bt.Subtensor(network="finney")
 
-    min_balance = btbalance.Balance(0.1)
+    min_stake = btbalance.Balance.from_tao(0.1, netuid=netuid)
     print(f"🔑 wallet coldkey name: {coldkey_name} ")
 
-    wallet = bt.wallet(name=coldkey_name)
+    wallet = bt.Wallet(name=coldkey_name)
     wallet.unlock_coldkey()
 
     print(f"🔑 wallet coldkey : {wallet.coldkeypub.ss58_address} ")
@@ -169,15 +197,15 @@ async def unstake_transfer(coldkey_name: str, netuid: int, destination: str):
     staked_hotkeylist = []
     staked_uidlist = []
 
-    stakeinfo_list = subtensor.get_stake_for_coldkey(wallet.coldkeypub.ss58_address)
+    stakeinfo_list = subtensor.get_stake_info_for_coldkey(wallet.coldkeypub.ss58_address)
     for stakeinfo in stakeinfo_list:
-        if stakeinfo.netuid == netuid and stakeinfo.stake > min_balance: 
+        if stakeinfo.netuid == netuid and stakeinfo.stake > min_stake: 
             staked_hotkeylist.append(stakeinfo.hotkey_ss58)
             staked_uidlist.append(stakeinfo.netuid)
 
     print(f"List : {staked_hotkeylist}")
 
-    subtensor.unstake_multiple(wallet, staked_hotkeylist, staked_uidlist)
+    subtensor.unstake_multiple(wallet, staked_uidlist, staked_hotkeylist, unstake_all=True)
 
     min_balance = subtensor.get_balance(wallet.coldkey.ss58_address) - btbalance.Balance(0.0015) # fee
     print(f"🔑 wallet coldkey : {wallet.coldkeypub.ss58_address}, {min_balance} ")
@@ -212,6 +240,7 @@ if __name__ == "__main__":
     unstake_parser = subparsers.add_parser("unstake", help="Unstake all hotkeys above threshold for a netuid")
     unstake_parser.add_argument("--coldkey", required=True, help="Name of the coldkey")
     unstake_parser.add_argument("--netuid", required=True, type=int, help="NetUID to unstake from")
+    unstake_parser.add_argument("--amount", type=float, default=None, help="Alpha amount to unstake per hotkey (default: unstake all above 0.1)")
 
     # Transfer command
     transfer_parser = subparsers.add_parser("transfer", help="transfer all hotkeys above threshold for a netuid")
@@ -235,7 +264,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.command == "unstake":
-        unstake(args.coldkey, args.netuid)
+        unstake(args.coldkey, args.netuid, args.amount)
     elif args.command == "register":
         register(args.coldkey, args.hotkey_prefix, args.netuid, args.hotkeys)
     elif args.command == "transfer":

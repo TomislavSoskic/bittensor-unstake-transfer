@@ -18,10 +18,10 @@ def unstake_wallet(coldkey_name: str, netuid: int, password: str):
         gp.getpass = lambda prompt="": password
         
         subtensor = bt.Subtensor(network="finney")
-        min_balance = btbalance.Balance(0.1)
+        min_stake = btbalance.Balance.from_tao(0.1, netuid=netuid)
         
         # Create wallet
-        wallet = bt.wallet(name=coldkey_name)
+        wallet = bt.Wallet(name=coldkey_name)
         
         # Unlock coldkey - getpass is now patched
         wallet.unlock_coldkey()
@@ -35,20 +35,20 @@ def unstake_wallet(coldkey_name: str, netuid: int, password: str):
         staked_hotkeylist = []
         staked_uidlist = []
         
-        stakeinfo_list = subtensor.get_stake_for_coldkey(wallet.coldkeypub.ss58_address)
+        stakeinfo_list = subtensor.get_stake_info_for_coldkey(wallet.coldkeypub.ss58_address)
         for stakeinfo in stakeinfo_list:
-            if stakeinfo.netuid == netuid and stakeinfo.stake > min_balance: 
+            if stakeinfo.netuid == netuid and stakeinfo.stake > min_stake: 
                 staked_hotkeylist.append(stakeinfo.hotkey_ss58)
                 staked_uidlist.append(stakeinfo.netuid)
         
         if not staked_hotkeylist:
-            print(f"⚠️  {coldkey_name}: No hotkeys with stake > {min_balance} TAO found on netuid {netuid}")
+            print(f"⚠️  {coldkey_name}: No hotkeys with stake > {min_stake} found on netuid {netuid}")
             return (coldkey_name, True, "No stakes to unstake")
         
         print(f"📋 {coldkey_name}: Found {len(staked_hotkeylist)} hotkeys to unstake")
         
         # Unstake all
-        subtensor.unstake_multiple(wallet, staked_hotkeylist, staked_uidlist)
+        subtensor.unstake_multiple(wallet, staked_uidlist, staked_hotkeylist, unstake_all=True)
         
         print(f"✅ {coldkey_name}: Successfully unstaked!")
         return (coldkey_name, True, "Success")
